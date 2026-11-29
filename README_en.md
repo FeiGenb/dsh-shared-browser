@@ -218,7 +218,7 @@ credential). An unauthenticated request gets 401, and a carrier without that ser
 After upgrading to 0.7.0, if the sidebar shows a different session than the one calling, `bb_open` reports an error
 instead of opening a tab elsewhere — open the browser tab once in that session and the call goes through.
 
-## Operation log (0.8.0)
+## Operation log (0.8.1)
 
 Every agent action on the browser is already recorded in DSH's own session log; the plugin writes no log of
 its own. The `bb_log` tool and the **Operation log** panel in the toolbar menu project that log, read-only, into
@@ -230,8 +230,9 @@ operation records: navigate, read, input, capture, network, external channel and
   and adjacent tool sequences.
 - **Formats**: machine-readable JSONL (`schema: dsb.log/1`), spreadsheet CSV, human-readable Markdown timeline;
   exports download over HTTP.
-- **Management**: the panel edits the look-back window, decode limit, rows per read and the log source path
-  (point it at another `DSH_HOME/sessions` to migrate).
+- **Management**: the sidebar panel and the **Plugins → Shared browser** detail page edit the same
+  look-back window, decode limit, rows per read and log source path (point it at another
+  `DSH_HOME/sessions` to migrate); the detail page also clears the cache and exports.
 - **Nothing is left behind**: DSH's log is never copied or rewritten, nothing is uploaded, and closing the panel
   drops the in-memory cache. Actions DSH did not record cannot appear.
 

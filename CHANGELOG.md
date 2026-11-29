@@ -1,5 +1,28 @@
 # 更新日志 / Changelog
 
+## 0.8.1
+
+操作日志的设置搬到了插件详情页：不进浏览器页签也能改读取范围、清缓存、导出。
+
+### 问题
+
+- 0.8.0 的日志设置只在右侧栏菜单里，必须先打开浏览器页签才能改；插件详情页（插件 → 共享浏览器）
+  看不到任何日志设置，用户按详情页找入口时找不到。
+
+### 改动
+
+- `lib/client.cjs`：新增 `LogSettingsPage`，注册到 Plugin Manager 的 `plugins.bundle.config` 槽
+  （按包名 `dsh-shared-browser` 绑定），在插件详情页正文下渲染：回看天数、单次解码上限（MiB）、
+  单次返回条数、会话日志根目录，保存、清空缓存，以及 JSONL/CSV/Markdown 导出。
+- 新增 `log.detail.*` 中英文案与 `.dsb-log-settings` 样式；详情页与侧栏面板读写同一组设置
+  （`/log/settings` 与 `/log/cache`），不引入第二份配置。
+- `docs/operation-log.md` 的「界面」一节补充详情页入口；README / README_en 同步一句。
+
+### 影响
+
+- 行为兼容：不装 Plugin Manager 或槽位不存在时，侧栏面板的日志设置照旧可用。
+- 不新增依赖、不新增路由、不改变日志读取逻辑；设置仍写在 `$DSH_HOME/shared-browser/settings.json`。
+
 ## 0.8.0
 
 浏览器操作可审计：新增只读的操作日志、`bb_log` 工具与插件详情页。

@@ -89,6 +89,8 @@ $DSH_HOME/sessions/<workspace-key>/<sessionId>/session.v4.jsonl.zstd
 - 主体：时间线（默认）与统计两个标签；重复路径单独一栏。
 - 底部：导出（Markdown / JSONL / CSV）、清空缓存、设置（期限、大小上限、会话根目录、迁移导入）。
 - 关闭面板：清空内存缓存。
+- **同一组设置也在插件详情页**（插件 → 共享浏览器，Plugin Manager 的 `plugins.bundle.config` 槽）：
+  回看天数、单次解码上限、条数、日志源路径、保存、清缓存与导出，读写同一组 `/log/settings` 字段。
 
 ## 8. 不做什么
 
