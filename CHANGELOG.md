@@ -1,5 +1,35 @@
 # 更新日志 / Changelog
 
+## 0.8.0
+
+浏览器操作可审计：新增只读的操作日志、`bb_log` 工具与插件详情页。
+
+### 问题
+
+- Agent 对浏览器做了什么、哪一步慢、哪些动作在重复，只能在会话结束后翻 DSH 原始日志；
+  插件里没有任何可审计、可导出的视图。
+- 重复路径（同一动作反复执行）无法被识别，任务复盘只能靠回忆。
+
+### 改动
+
+- 新增 `lib/session-log.mjs`：把 DSH 会话日志（多帧 zstd 压缩的 JSONL）在内存里切帧解码，
+  投影成操作记录并做统计；不复制、不改写、不落盘。
+- `index.js`：新增 `GET /log`、`GET /log/sessions`、`GET /log/export`、`POST /log/cache`、
+  `POST /log/settings` 五条路由，全部走 `authorize()`；新增第 29 个工具 `bb_log`。
+- `lib/client.cjs`：菜单新增「操作日志」面板——会话/类别/通道/结果/搜索筛选，时间线与统计两个标签，
+  重复路径与相邻工具序列，JSONL/CSV/Markdown 导出，设置里可改回看天数、解码上限、条数与日志源路径；
+  关闭面板即释放内存缓存。
+- 插件详情页：`locale/*.json` 增加 `meta.description` 操作日志说明与 `meta.detail`（`docs/DETAIL*.md`，
+  单张无文字示意图 `docs/preview*.svg`）；`files` 增加 `docs/`、`assets/`、`screenshots.json`、`skills/`。
+- 文档：README / README_en 增加「操作日志（0.8.0）」一节，工具数从 28 更新为 29；新增
+  `docs/operation-log.md`（字段、维度、默认值、接口与明确不做的范围）。
+
+### 影响
+
+- 新增功能，默认开启；不新增依赖，不新增后台任务，不写新文件。
+- 日志内容取决于 DSH 会话日志：DSH 没记录的操作不会出现在面板里；日志被压缩帧截断时按 8 MiB 上限读取。
+- 行为升级：工具数 28 → 29；`bb_status` 返回的字段不变。
+
 ## 0.7.0
 
 会话感知与授权加固，含一处行为升级。

@@ -5,7 +5,7 @@
 A browser for **DeepSeek Harness desktop**: it upgrades the sidebar browser tab into a real integrated browser
 (address bar, zoom, find-in-page, device emulation, history/bookmarks, site permissions, storage clearing and a
 built-in DevTools panel) and adds **screenshots, region screenshots, element comments and console logs that go
-straight into the chat draft**, plus 28 `bb_*` tools that let the agent drive **the same page the user is looking at**. When a Cloudflare-style verification wall appears, the tools tell the agent to stop and hand the page back to you.
+straight into the chat draft**, plus 29 `bb_*` tools that let the agent drive **the same page the user is looking at**. When a Cloudflare-style verification wall appears, the tools tell the agent to stop and hand the page back to you.
 
 One page, one session: the user can log in, solve a captcha or click around while the agent works, and the agent
 sees exactly that state.
@@ -72,7 +72,7 @@ Settings live in `$DSH_HOME/shared-browser/settings.json`: `channel`, `browser` 
 When the in-app tab hits a challenge page the tools return `wall: true` with a fixed instruction: **do not** try to pass or bypass the check and **do not** click the verification widget — hand the page back to the user.
 With `autoLaunch` on, the plugin closes the in-app tab and reopens the same address in the external browser window so you can complete the check yourself; the external channel keeps a persistent profile, so the result sticks.
 
-## Agent tools (28)
+## Agent tools (29)
 
 | Tool | Purpose |
 | --- | --- |
@@ -92,6 +92,7 @@ With `autoLaunch` on, the plugin closes the in-app tab and reopens the same addr
 | `bb_add_to_chat` | put a screenshot / region / element / console log in the composer |
 | `bb_external` | Detect, launch and close the local Edge/Chrome over CDP. |
 | `bb_settings` | Read or change channel, external browser, profile folder, auto-switch. |
+| `bb_log` | Read the operation log filtered by session/time/category/channel, with timing and repeated paths. |
 
 Tools and UI share one channel: the host sends commands over SSE, the tab executes them and reports back.
 When no tab is open the tools say so explicitly. Once a comment is submitted, `bb_comments` returns its
@@ -105,7 +106,7 @@ This describes the code in 0.6.12. Every mechanism goes through DSH's public sur
 
 | Layer | Where | Responsibility |
 | --- | --- | --- |
-| Host plugin | DSH main process (`index.js`) | registers the 28 `bb_*` tools, HTTP routes, attachment storage, the external channel, command queueing and timeouts |
+| Host plugin | DSH main process (`index.js`) | registers the 29 `bb_*` tools, HTTP routes, attachment storage, the external channel, command queueing and timeouts |
 | Client plugin | renderer (`lib/client.cjs`) | takes over the sidebar Browser tab, creates the `<webview>`, injects into the page, captures, comments, draws DevTools |
 | Page guest | the real page inside the webview | a tiny injected agent: DOM queries, input events, log forwarding |
 
@@ -216,6 +217,25 @@ credential). An unauthenticated request gets 401, and a carrier without that ser
 
 After upgrading to 0.7.0, if the sidebar shows a different session than the one calling, `bb_open` reports an error
 instead of opening a tab elsewhere — open the browser tab once in that session and the call goes through.
+
+## Operation log (0.8.0)
+
+Every agent action on the browser is already recorded in DSH's own session log; the plugin writes no log of
+its own. The `bb_log` tool and the **Operation log** panel in the toolbar menu project that log, read-only, into
+operation records: navigate, read, input, capture, network, external channel and settings.
+
+- **Filters**: session, category, channel (in-app tab / external browser), result, time window, action and target
+  search. The default look-back window is 30 days.
+- **Statistics**: counts by category and tool, p50/p90/max durations, repeated paths (the same action ≥3 times)
+  and adjacent tool sequences.
+- **Formats**: machine-readable JSONL (`schema: dsb.log/1`), spreadsheet CSV, human-readable Markdown timeline;
+  exports download over HTTP.
+- **Management**: the panel edits the look-back window, decode limit, rows per read and the log source path
+  (point it at another `DSH_HOME/sessions` to migrate).
+- **Nothing is left behind**: DSH's log is never copied or rewritten, nothing is uploaded, and closing the panel
+  drops the in-memory cache. Actions DSH did not record cannot appear.
+
+Field reference and implementation: [docs/operation-log.md](docs/operation-log.md).
 
 ## Compatibility
 

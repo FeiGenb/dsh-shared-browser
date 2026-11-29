@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="Shared browser with its operation log panel">
+  <g fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="24" y="34" width="352" height="232" rx="12"/>
+    <path d="M24 66h352"/>
+    <circle cx="42" cy="50" r="3.5"/>
+    <circle cx="56" cy="50" r="3.5"/>
+    <circle cx="70" cy="50" r="3.5"/>
+    <rect x="40" y="78" width="320" height="26" rx="8"/>
+  </g>
+  <g fill="#93c5fd">
+    <rect x="40" y="120" width="196" height="12" rx="6"/>
+    <rect x="40" y="144" width="288" height="10" rx="5"/>
+    <rect x="40" y="164" width="252" height="10" rx="5"/>
+    <rect x="40" y="184" width="300" height="10" rx="5"/>
+    <rect x="40" y="216" width="150" height="28" rx="8" opacity="0.55"/>
+  </g>
+  <g fill="none" stroke="#3b82f6" stroke-width="2" stroke-dasharray="6 6">
+    <path d="M382 150h18"/>
+  </g>
+  <g fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-linejoin="round">
+    <rect x="404" y="44" width="212" height="212" rx="12"/>
+    <path d="M404 78h212"/>
+    <circle cx="424" cy="61" r="7"/>
+    <path d="M424 57v4l3 2"/>
+    <path d="M430 61a6 6 0 1 1-2-4.5"/>
+  </g>
+  <g fill="#93c5fd">
+    <rect x="418" y="92" width="34" height="16" rx="4"/>
+    <rect x="418" y="118" width="34" height="16" rx="4"/>
+    <rect x="418" y="144" width="34" height="16" rx="4"/>
+    <rect x="418" y="170" width="34" height="16" rx="4"/>
+    <rect x="418" y="196" width="34" height="16" rx="4"/>
+    <rect x="418" y="222" width="34" height="16" rx="4"/>
+  </g>
+  <g fill="#c7d2fe">
+    <rect x="462" y="96" width="138" height="8" rx="4"/>
+    <rect x="462" y="122" width="112" height="8" rx="4"/>
+    <rect x="462" y="148" width="130" height="8" rx="4"/>
+    <rect x="462" y="174" width="96" height="8" rx="4"/>
+    <rect x="462" y="200" width="120" height="8" rx="4"/>
+    <rect x="462" y="226" width="86" height="8" rx="4"/>
+  </g>
+  <g fill="#3b82f6">
+    <circle cx="586" cy="100" r="4"/>
+    <circle cx="560" cy="126" r="4"/>
+    <circle cx="578" cy="152" r="4"/>
+    <circle cx="548" cy="178" r="4"/>
+    <circle cx="572" cy="204" r="4"/>
+    <circle cx="538" cy="230" r="4"/>
+  </g>
+</svg>

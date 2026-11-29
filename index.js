@@ -29,6 +29,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { Hub, BridgeError, ROUTE_BASE, authorize, readJson, replyError, replyJson } from './lib/bridge.mjs'
 import { ExternalBrowser, detectBrowsers, profileRoot } from './lib/external.mjs'
+import * as sessionLog from './lib/session-log.mjs'
 
 export const name = 'dsh-shared-browser'
 export const inject = ['tools']
@@ -87,6 +88,82 @@ async function ensureAttachments() {
   const dir = attachmentsRoot()
   await mkdir(dir, { recursive: true })
   return dir
+}
+
+/* ------------------------------------------------------- operation log */
+
+/**
+ * Defaults for the operation-log surface. They live under flat `log*` keys in
+ * settings.json so `bb_settings` keeps a single flat document.
+ */
+const LOG_DEFAULTS = { retentionDays: 30, maxBytes: 8 * 1024 * 1024, maxEntries: 200 }
+
+/** Root that holds every DSH session log. */
+const sessionsRoot = () => join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'sessions')
+
+/** Effective operation-log settings, defaults merged with settings.json. */
+async function logSettings() {
+  const settings = await readSettings()
+  const positive = (key, fallback) => (Number.isFinite(settings[key]) && settings[key] > 0 ? settings[key] : fallback)
+  return {
+    retentionDays: positive('logRetentionDays', LOG_DEFAULTS.retentionDays),
+    maxBytes: positive('logMaxBytes', LOG_DEFAULTS.maxBytes),
+    maxEntries: positive('logMaxEntries', LOG_DEFAULTS.maxEntries),
+    root: typeof settings.logSessionsRoot === 'string' && settings.logSessionsRoot !== ''
+      ? settings.logSessionsRoot
+      : sessionsRoot(),
+  }
+}
+
+/**
+ * Read one session log and project it as operation records. Everything happens
+ * in memory: the DSH log stays the only stored copy and is never rewritten.
+ * @param {Record<string, string>} query - request filters.
+ * @returns {Promise<Record<string, unknown>>} records plus analysis.
+ */
+async function readOperations(query) {
+  const config = await logSettings()
+  const sessions = await sessionLog.listSessions(config.root)
+  const requested = query.session !== undefined && query.session !== '' ? query.session : ''
+  const wanted = (requested !== '' ? sessions.find(entry => entry.session === requested) : undefined) ?? sessions[0]
+  if (wanted === undefined) throw new BridgeError('还没有可用的会话日志。', 'no-session')
+  const fellBack = requested !== '' && wanted.session !== requested
+  const decoded = await sessionLog.getDecoded(wanted.path, { maxBytes: config.maxBytes })
+  const events = sessionLog.parseEvents(decoded)
+  const operations = sessionLog.collectOperations(events, { session: wanted.session })
+  const from = query.from !== undefined && query.from !== ''
+    ? query.from
+    : new Date(Date.now() - config.retentionDays * 86_400_000).toISOString()
+  const filtered = sessionLog.filterRecords(operations, {
+    from,
+    to: query.to,
+    kind: query.kind,
+    channel: query.channel,
+    ok: query.ok,
+    q: query.q,
+  })
+  const offset = Math.max(Number(query.offset ?? 0) || 0, 0)
+  const limit = Math.min(Math.max(Number(query.limit ?? config.maxEntries) || config.maxEntries, 1), 2000)
+  return {
+    session: wanted.session,
+    requested,
+    fellBack,
+    path: wanted.path,
+    sessions,
+    settings: config,
+    total: filtered.length,
+    offset,
+    limit,
+    records: filtered.slice(offset, offset + limit),
+    analysis: sessionLog.analyzeOperations(filtered),
+  }
+}
+
+/** Serialize the filtered operation records in one requested format. */
+function exportOperations(result, format) {
+  if (format === 'csv') return { body: sessionLog.toCsv(result.records), mime: 'text/csv; charset=utf-8', ext: 'csv' }
+  if (format === 'md') return { body: sessionLog.toMarkdown(result.records), mime: 'text/markdown; charset=utf-8', ext: 'md' }
+  return { body: sessionLog.toJsonl(result.records), mime: 'application/x-ndjson; charset=utf-8', ext: 'jsonl' }
 }
 
 /**
@@ -269,6 +346,71 @@ export function apply(ctx) {
         const mime = resolved.endsWith('.jpg') ? 'image/jpeg' : resolved.endsWith('.webp') ? 'image/webp' : 'image/png'
         res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store', 'content-length': bytes.length })
         res.end(bytes)
+      }),
+    }))
+
+    /* Operation log: a read-only projection of the DSH session log. Nothing
+       here writes a file; the panel and the export stream only read. */
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/log/sessions`,
+      handler: route(async (_req, res) => {
+        const config = await logSettings()
+        replyJson(res, { ok: true, settings: config, sessions: await sessionLog.listSessions(config.root) })
+      }),
+    }))
+
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/log`,
+      handler: route(async (req, res) => {
+        const query = Object.fromEntries(new URL(req.url ?? '/', 'http://localhost').searchParams)
+        replyJson(res, { ok: true, ...(await readOperations(query)) })
+      }),
+    }))
+
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/log/export`,
+      handler: route(async (req, res) => {
+        const query = Object.fromEntries(new URL(req.url ?? '/', 'http://localhost').searchParams)
+        const result = await readOperations({ ...query, offset: '0', limit: '2000' })
+        const exported = exportOperations(result, String(query.format ?? 'jsonl'))
+        const tag = result.session.replace(/^session-/u, '').slice(0, 8) || 'all'
+        const name = `dsh-shared-browser-${tag}.${exported.ext}`
+        res.writeHead(200, {
+          'content-type': exported.mime,
+          'content-disposition': `attachment; filename="${name}"`,
+          'cache-control': 'no-store',
+        })
+        res.end(exported.body)
+      }),
+    }))
+
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/log/cache`,
+      handler: route(async (req, res) => {
+        if (req.method !== 'POST') { replyError(res, 405, 'POST only', 'method'); return }
+        sessionLog.clearCache()
+        replyJson(res, { ok: true, cleared: true })
+      }),
+    }))
+
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/log/settings`,
+      handler: route(async (req, res) => {
+        if (req.method === 'POST') {
+          const body = await readJson(req)
+          const patch = {}
+          for (const key of ['logRetentionDays', 'logMaxBytes', 'logMaxEntries']) {
+            if (Number.isFinite(body[key]) && body[key] > 0) patch[key] = body[key]
+          }
+          if (typeof body.logSessionsRoot === 'string') patch.logSessionsRoot = body.logSessionsRoot
+          await writeSettings(patch)
+        }
+        replyJson(res, { ok: true, settings: await logSettings() })
       }),
     }))
 
@@ -510,6 +652,53 @@ export function apply(ctx) {
       return { ...external.summary(), candidates: detectBrowsers(), profileRoot: profileRoot() }
     },
     'External browser channel')
+
+  tool('bb_log',
+    'Read the shared-browser operation log: what the agent did in this or another session (navigate, read, input, capture, network, external, settings), with timing and analysis of repeated paths. The records are decoded from the DSH session log on every call and never written anywhere.',
+    {
+      action: { type: 'string', enum: ['records', 'analyze', 'sessions'], description: 'records (default) lists operations, analyze returns statistics only, sessions lists available logs.' },
+      session: { type: 'string', description: 'Session id. Default: the session that called this tool.' },
+      from: { type: 'string', description: 'ISO lower bound. Default: now minus the retention window.' },
+      to: { type: 'string', description: 'ISO upper bound.' },
+      kind: { type: 'string', enum: ['nav', 'read', 'input', 'capture', 'net', 'external', 'admin'], description: 'Category filter.' },
+      channel: { type: 'string', enum: ['builtin', 'external'], description: 'Browser channel filter.' },
+      ok: { type: 'boolean', description: 'Only successes (true) or failures (false).' },
+      q: { type: 'string', description: 'Substring match over action, target and tab id.' },
+      limit: { type: 'number', description: 'Rows to return. Default 200, max 2000.' },
+      offset: { type: 'number', description: 'Rows to skip.' },
+      format: { type: 'string', enum: ['summary', 'jsonl', 'markdown'], description: 'summary returns objects, jsonl/markdown return text.' },
+    },
+    async (a) => {
+      const config = await logSettings()
+      if (a.action === 'sessions') {
+        return { settings: config, sessions: await sessionLog.listSessions(config.root) }
+      }
+      const result = await readOperations({
+        session: a.session ?? currentSession(),
+        from: a.from,
+        to: a.to,
+        kind: a.kind,
+        channel: a.channel,
+        ok: a.ok === undefined ? undefined : String(a.ok),
+        q: a.q,
+        limit: a.limit,
+        offset: a.offset,
+      })
+      if (a.format === 'jsonl') return { session: result.session, total: result.total, text: sessionLog.toJsonl(result.records) }
+      if (a.format === 'markdown') return { session: result.session, total: result.total, text: sessionLog.toMarkdown(result.records) }
+      return {
+        session: result.session,
+        requested: result.requested,
+        fellBack: result.fellBack,
+        total: result.total,
+        offset: result.offset,
+        limit: result.limit,
+        settings: result.settings,
+        analysis: result.analysis,
+        records: a.action === 'analyze' ? [] : result.records,
+      }
+    },
+    'Shared browser operation log')
 
   tool('bb_navigate',
     'Navigate the active tab (or tabId) to an address, with optional back/forward/reload.',
