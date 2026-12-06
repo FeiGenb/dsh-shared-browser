@@ -910,13 +910,22 @@ export function apply(ctx) {
     ['note'])
 
   tool('bb_comments',
-    'List element comments the user left in the shared browser (and any the agent added): selector, element text, the comment body, and the screenshot when captured.',
+    'List element comments in the shared browser, or delete one / clear them all. A listing returns each comment with its id; pass that id as `delete`, or `clear: true` to drop every comment on the tab.',
     {
       selector: { type: 'string', description: 'Only comments on this selector.' },
       tabId: tabArg,
       limit: { type: 'number', description: 'Default 50.' },
+      delete: { type: 'string', description: 'Comment id to delete, as returned by a listing.' },
+      clear: { type: 'boolean', description: 'Delete every comment on the tab.' },
     },
     async (a) => {
+      if (a.clear === true || typeof a.delete === 'string') {
+        const result = a.clear === true
+          ? await run('commentClear', { tabId: a.tabId }, { timeoutMs: 15000 })
+          : await run('commentDelete', { id: String(a.delete), tabId: a.tabId }, { timeoutMs: 15000 })
+        const comments = hub.commentsFor({ selector: a.selector, tabId: a.tabId, limit: a.limit })
+        return { ...result, count: comments.length, comments }
+      }
       const comments = hub.commentsFor({ selector: a.selector, tabId: a.tabId, limit: a.limit })
       return { count: comments.length, comments }
     },

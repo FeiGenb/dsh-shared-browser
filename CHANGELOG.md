@@ -1,5 +1,32 @@
 # 更新日志 / Changelog
 
+## 0.9.0
+
+元素评论可以删了：页内标记点一下打开列表，逐条删除或清空；`bb_comments` 也能删。
+
+### 问题
+
+- 评论一旦提交就只能读：页面上的编号标记没有点击行为，工具栏菜单没有评论列表，
+  也没有删除接口，`bb_comments` 只有 list。宿主侧 `hub.comments` 只能等页签关掉才消失，
+  于是「评论完删不掉、清不干净」。
+
+### 改动
+
+- `lib/client.cjs`：新增「评论列表」弹层（工具栏菜单 → 评论列表；点页面上的编号标记也会打开），
+  每条带「删除」，底部「清空全部」；删除后重新编号并重绘标记，同时向宿主上报
+  `comment-delete` / `comments-clear`。`deliverElement` 之前把没有 `id` 的 payload 存进本地列表，
+  现改为存带 `id` 的记录——这正是删不掉的原因。
+- 新增客户端操作 `commentDelete` / `commentClear`；`bb_comments` 增加 `delete`（按 id 删一条）
+  与 `clear`（清空当前页签）两个参数，返回删除前后的数量。
+- `lib/bridge.mjs`：`ingest` 支持 `comment-delete`、`comments-clear`，并新增
+  `hub.removeComment(id)` / `hub.clearComments()`。
+- 版本 0.8.1 → 0.9.0；README / README_en 补删除与清空的用法。
+
+### 影响
+
+- 只删内存里的评论记录与页内标记：不动 DSH 会话日志、不落盘、不上传。
+- 向后兼容：不传 `delete` / `clear` 时 `bb_comments` 行为与之前一致；其它工具不变。
+
 ## 0.8.1
 
 操作日志的设置搬到了插件详情页：不进浏览器页签也能改读取范围、清缓存、导出。

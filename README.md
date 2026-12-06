@@ -83,7 +83,7 @@ Agent ─┘        ▲
 | `bb_eval` | 在页面里执行 JavaScript |
 | `bb_screenshot` / `bb_region_screenshot` | 截图 / 区域截图（落盘并给出附件 URL） |
 | `bb_console` / `bb_network` | 控制台与网络请求缓存（宿主侧） |
-| `bb_comment` / `bb_comments` | 给元素写评论 / 读取评论 |
+| `bb_comment` / `bb_comments` | 给元素写评论 / 读取、删除、清空评论 |
 | `bb_find` / `bb_zoom` / `bb_emulate` | 查找、缩放、设备仿真 |
 | `bb_devtools` / `bb_open_devtools_native` | 内置面板状态 / 探测外部 CDP |
 | `bb_storage` / `bb_permissions` / `bb_history` | 存储、权限策略、历史 |
@@ -94,7 +94,12 @@ Agent ─┘        ▲
 
 工具与 UI 共用一条通路：宿主把命令经 SSE 下发给页签，页签执行后回传结果。用户不在页签上时，
 工具会明确提示“先打开 Browser 页签”。评论一旦提交，Agent 用 `bb_comments` 就能读到
-选择器、`ref`、文本、矩形与你的注释。
+选择器、`ref`、文本、矩形与你的注释；同一条记录带 `id`，传 `bb_comments { delete: id }` 删一条，
+`bb_comments { clear: true }` 清空该页签的全部评论。
+
+界面里也能删：页面上的编号标记点一下就打开「评论列表」（工具栏菜单 → 评论列表），每条右侧有「删除」，
+底部「清空全部」。删掉后页面上的标记立即消失，宿主侧记录同步删除（`/report` 的
+`comment-delete` / `comments-clear`），`bb_status` 的 `comments` 计数随之下降。
 
 ## 实现思路
 

@@ -85,7 +85,7 @@ With `autoLaunch` on, the plugin closes the in-app tab and reopens the same addr
 | `bb_eval` | run JavaScript in the page |
 | `bb_screenshot` / `bb_region_screenshot` | screenshot / region capture, stored and served |
 | `bb_console` / `bb_network` | console and network buffers (host side) |
-| `bb_comment` / `bb_comments` | comment on an element / read comments |
+| `bb_comment` / `bb_comments` | comment on an element / read, delete or clear comments |
 | `bb_find` / `bb_zoom` / `bb_emulate` | find, zoom, device emulation |
 | `bb_devtools` / `bb_open_devtools_native` | panel state / probe native CDP |
 | `bb_storage` / `bb_permissions` / `bb_history` | storage, permission policy, history |
@@ -96,7 +96,13 @@ With `autoLaunch` on, the plugin closes the in-app tab and reopens the same addr
 
 Tools and UI share one channel: the host sends commands over SSE, the tab executes them and reports back.
 When no tab is open the tools say so explicitly. Once a comment is submitted, `bb_comments` returns its
-selector, `ref`, text, rect and note — the agent can read what the user pointed at.
+selector, `ref`, text, rect and note — the agent can read what the user pointed at. Each record carries an
+`id`: `bb_comments { delete: id }` drops one, `bb_comments { clear: true }` drops every comment on the tab.
+
+The UI deletes too: click a numbered pin in the page to open the **Comments** list (toolbar menu →
+Comments), where each row has **Delete** and the list has **Clear all**. The pin disappears immediately and
+the host record goes with it (`comment-delete` / `comments-clear` reports), so `bb_status`'s `comments`
+count drops as well.
 
 ## How it works
 
