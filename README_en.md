@@ -5,7 +5,7 @@
 A browser for **DeepSeek Harness desktop**: it upgrades the sidebar browser tab into a real integrated browser
 (address bar, zoom, find-in-page, device emulation, history/bookmarks, site permissions, storage clearing and a
 built-in DevTools panel) and adds **screenshots, region screenshots, element comments and console logs that go
-straight into the chat draft**, plus 29 `bb_*` tools that let the agent drive **the same page the user is looking at**. When a Cloudflare-style verification wall appears, the tools tell the agent to stop and hand the page back to you.
+straight into the chat draft**, plus 30 `bb_*` tools that let the agent drive **the same page the user is looking at**. When a Cloudflare-style verification wall appears, the tools tell the agent to stop and hand the page back to you.
 
 One page, one session: the user can log in, solve a captcha or click around while the agent works, and the agent
 sees exactly that state.
@@ -94,6 +94,19 @@ With `autoLaunch` on, the plugin closes the in-app tab and reopens the same addr
 | `bb_settings` | Read or change channel, external browser, profile folder, auto-switch. |
 | `bb_log` | Read the operation log filtered by session/time/category/channel, with timing and repeated paths. |
 
+### Tab governance (0.10.0)
+
+| Behaviour | What it does |
+| --- | --- |
+| Automatic ownership | the first write (click, type, navigate, close…) records the tab under the calling Session; reads do not claim, they only refresh last use |
+| Conflict refusal | while another Session holds the tab and it is not idle long enough to transfer, writes return `code: "TAB_BUSY"` with `owner` and `suggest` so the model can reroute |
+| Reuse first | `bb_open` reuses a tab with the same canonical address (own or idle); `policy: "new"` forces a fresh one |
+| Quota + LRU | a Session keeps at most three tabs by default; the least recently used one is closed, and the last 20 closed are listed by `bb_tab { action: "history" }` |
+| Human in the loop | when the user works in a tab it becomes `human`, agent writes are refused, and the host injects one note into that Session (no extra turn); `bb_human` reads the same events |
+| Layout epoch | a window or sidebar resize changes the page coordinate system. `bb_snapshot` returns `layoutEpoch`; pass it back to `bb_click` and a stale click is refused instead of landing elsewhere |
+
+Every default is editable on the plugin detail page under "Tab governance", with a reset button. A tab is released when its Session ends (`agent/disposed` / `session/disposed`).
+
 Tools and UI share one channel: the host sends commands over SSE, the tab executes them and reports back.
 When no tab is open the tools say so explicitly. Once a comment is submitted, `bb_comments` returns its
 selector, `ref`, text, rect and note — the agent can read what the user pointed at. Each record carries an
@@ -112,7 +125,7 @@ This describes the code in 0.6.12. Every mechanism goes through DSH's public sur
 
 | Layer | Where | Responsibility |
 | --- | --- | --- |
-| Host plugin | DSH main process (`index.js`) | registers the 29 `bb_*` tools, HTTP routes, attachment storage, the external channel, command queueing and timeouts |
+| Host plugin | DSH main process (`index.js`) | registers the 30 `bb_*` tools, HTTP routes, attachment storage, the external channel, command queueing and timeouts |
 | Client plugin | renderer (`lib/client.cjs`) | takes over the sidebar Browser tab, creates the `<webview>`, injects into the page, captures, comments, draws DevTools |
 | Page guest | the real page inside the webview | a tiny injected agent: DOM queries, input events, log forwarding |
 

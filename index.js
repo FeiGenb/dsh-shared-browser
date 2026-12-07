@@ -28,6 +28,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { Hub, BridgeError, ROUTE_BASE, authorize, readJson, replyError, replyJson } from './lib/bridge.mjs'
+import { TabConflict, canonicalUrl } from './lib/tab-registry.mjs'
 import { ExternalBrowser, detectBrowsers, profileRoot } from './lib/external.mjs'
 import * as sessionLog from './lib/session-log.mjs'
 
@@ -97,6 +98,107 @@ async function ensureAttachments() {
  * settings.json so `bb_settings` keeps a single flat document.
  */
 const LOG_DEFAULTS = { retentionDays: 30, maxBytes: 8 * 1024 * 1024, maxEntries: 200 }
+
+/**
+ * Defaults for tab governance. Keeping them here (not in the client) means the
+ * Host enforces them even when the pane was opened by an older client.
+ */
+const GOVERNANCE_DEFAULTS = Object.freeze({
+  tabMaxPerSession: 3,
+  tabTransferAfterSec: 600,
+  tabIdleCloseMin: 10,
+  tabRecycleIdle: true,
+  humanPreempt: true,
+  humanIdleSec: 8,
+  layoutGuard: true,
+  queueWaitMs: 30000,
+})
+
+/** Keys the settings page may write, with their accepted range. */
+const SETTING_RULES = Object.freeze({
+  logRetentionDays: { type: 'number', min: 1, max: 3650 },
+  logMaxBytes: { type: 'number', min: 4096, max: 256 * 1024 * 1024 },
+  logMaxEntries: { type: 'number', min: 1, max: 2000 },
+  logSessionsRoot: { type: 'string' },
+  tabMaxPerSession: { type: 'number', min: 1, max: 10 },
+  tabTransferAfterSec: { type: 'number', min: 0, max: 86400 },
+  tabIdleCloseMin: { type: 'number', min: 0, max: 1440 },
+  tabRecycleIdle: { type: 'boolean' },
+  humanPreempt: { type: 'boolean' },
+  humanIdleSec: { type: 'number', min: 2, max: 120 },
+  layoutGuard: { type: 'boolean' },
+  queueWaitMs: { type: 'number', min: 1000, max: 180000 },
+  channel: { type: 'string', enum: ['builtin', 'external'] },
+  autoLaunch: { type: 'boolean' },
+})
+
+/**
+ * Keep only the keys the settings page is allowed to write, within range.
+ * @param {Record<string, unknown>} body - posted patch.
+ * @returns {Record<string, unknown>} accepted subset.
+ */
+function acceptedSettings(body) {
+  const patch = {}
+  for (const [key, rule] of Object.entries(SETTING_RULES)) {
+    if (!(key in body)) continue
+    const value = body[key]
+    if (rule.type === 'boolean') {
+      if (typeof value !== 'boolean') throw new TypeError(`${key} 必须是布尔值。`)
+      patch[key] = value
+      continue
+    }
+    if (rule.type === 'string') {
+      if (typeof value !== 'string') throw new TypeError(`${key} 必须是字符串。`)
+      if (rule.enum !== undefined && rule.enum.includes(value) !== true) {
+        throw new TypeError(`${key} 只能是 ${rule.enum.join(' / ')}。`)
+      }
+      patch[key] = value
+      continue
+    }
+    if (!Number.isFinite(value)) throw new TypeError(`${key} 必须是数字。`)
+    if (value < rule.min || value > rule.max) {
+      throw new RangeError(`${key} 必须在 ${rule.min}–${rule.max} 之间。`)
+    }
+    patch[key] = Math.round(value)
+  }
+  return patch
+}
+
+/** Effective governance settings, defaults merged with settings.json. */
+async function governanceSettings() {
+  const settings = await readSettings()
+  const number = (key, fallback) => (Number.isFinite(settings[key]) && settings[key] >= 0 ? settings[key] : fallback)
+  const bool = (key, fallback) => (typeof settings[key] === 'boolean' ? settings[key] : fallback)
+  return {
+    maxPerSession: Math.max(1, Math.round(number('tabMaxPerSession', GOVERNANCE_DEFAULTS.tabMaxPerSession))),
+    transferAfterMs: number('tabTransferAfterSec', GOVERNANCE_DEFAULTS.tabTransferAfterSec) * 1000,
+    idleCloseMs: number('tabIdleCloseMin', GOVERNANCE_DEFAULTS.tabIdleCloseMin) * 60000,
+    recycleIdle: bool('tabRecycleIdle', GOVERNANCE_DEFAULTS.tabRecycleIdle),
+    humanPreempt: bool('humanPreempt', GOVERNANCE_DEFAULTS.humanPreempt),
+    humanIdleMs: number('humanIdleSec', GOVERNANCE_DEFAULTS.humanIdleSec) * 1000,
+    layoutGuard: bool('layoutGuard', GOVERNANCE_DEFAULTS.layoutGuard),
+    queueWaitMs: number('queueWaitMs', GOVERNANCE_DEFAULTS.queueWaitMs),
+  }
+}
+
+/** Everything the settings page shows: stored values, defaults and file path. */
+async function settingsView() {
+  const stored = await readSettings()
+  const merged = { ...GOVERNANCE_DEFAULTS, ...stored }
+  return {
+    settings: merged,
+    defaults: { ...LOG_DEFAULTS, ...GOVERNANCE_DEFAULTS },
+    path: join(settingsRoot(), SETTINGS_FILE),
+  }
+}
+
+/** Remove every known setting so the next read falls back to defaults. */
+async function resetSettings() {
+  const stored = await readSettings()
+  for (const key of Object.keys(SETTING_RULES)) delete stored[key]
+  await mkdir(settingsRoot(), { recursive: true })
+  await writeFile(join(settingsRoot(), SETTINGS_FILE), `${JSON.stringify(stored, null, 2)}\n`, 'utf8')
+}
 
 /** Root that holds every DSH session log. */
 const sessionsRoot = () => join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'sessions')
@@ -207,6 +309,19 @@ async function storeCapture(capture, kind) {
  */
 export function apply(ctx) {
   const hub = new Hub({ attachmentsDir: attachmentsRoot(), session: () => currentSession() })
+
+  /* A Session that ends may not leave tabs locked behind it. The Host reports
+     both events; whichever arrives first releases the ownership. */
+  const releaseDisposed = (payload) => {
+    const id = typeof payload?.sessionId === 'string'
+      ? payload.sessionId
+      : (typeof payload?.id === 'string' ? payload.id : (typeof payload?.agent?.id === 'string' ? payload.agent.id : ''))
+    if (id === '') return
+    try { hub.registry.releaseSession(id) } catch { /* registry is best effort */ }
+  }
+  for (const event of ['agent/disposed', 'session/disposed']) {
+    try { ctx.on(event, releaseDisposed) } catch { /* older Host without the event */ }
+  }
   /* Real Chromium channel: the user's own Edge/Chrome over CDP, used when the
      built-in webview cannot do the job (Cloudflare-class challenges, logins
      that must survive restarts, downloads, DevTools). */
@@ -259,6 +374,46 @@ export function apply(ctx) {
       }),
     }))
 
+    /**
+     * Nudge the Session that owns a tab after the user touched it. The message
+     * lands in the agent's next step, so it does not spend a turn by itself and
+     * never interrupts a running model call.
+     */
+    const notifyHuman = (entries) => {
+      const settings = governanceSettings()
+      if (settings.humanPreempt !== true) return
+      const bySession = new Map()
+      for (const entry of entries) {
+        if (typeof entry?.session !== 'string' || entry.session === '') continue
+        if (entry.actor !== 'human') continue
+        const list = bySession.get(entry.session) ?? []
+        list.push(entry)
+        bySession.set(entry.session, list)
+      }
+      for (const [sessionId, list] of bySession) {
+        try {
+          const agents = ctx.get('agents')
+          const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
+          if (agent === undefined || typeof agent.inject !== 'function') continue
+          const lines = list.slice(-4).map(entry => {
+            const where = entry.url ? ` @ ${entry.url}` : ''
+            const at = `${entry.target ?? ''}`.trim()
+            return `- ${entry.kind}${at === '' ? '' : ` ${at}`}${where}`
+          })
+          agent.inject({
+            content: [{
+              type: 'text',
+              text: [
+                `[共享浏览器] 用户刚在页签 ${list[0]?.tabId ?? ''} 上操作（不是 Agent 操作）：`,
+                ...lines,
+                '读页面前先 bb_snapshot 重新取引用；如页面布局已变，坐标点击会被拒绝。',
+              ].join('\n'),
+            }],
+          })
+        } catch { /* the agent may be gone or refuse inbox writes; bb_human still answers */ }
+      }
+    }
+
     disposers.push(webServer.register({
       kind: 'exact',
       path: `${ROUTE_BASE}/report`,
@@ -270,7 +425,9 @@ export function apply(ctx) {
           return
         }
         const body = await readJson(req)
-        replyJson(res, hub.ingest(body))
+        const result = hub.ingest(body)
+        if (body?.type === 'human' && Array.isArray(body.entries)) notifyHuman(body.entries)
+        replyJson(res, result)
       }),
     }))
 
@@ -414,6 +571,46 @@ export function apply(ctx) {
       }),
     }))
 
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/settings`,
+      handler: route(async (req, res) => {
+        if (req.method === 'POST') {
+          const body = await readJson(req)
+          if (body.reset === true) {
+            await resetSettings()
+            replyJson(res, { ok: true, reset: true, ...(await settingsView()) })
+            return
+          }
+          let patch = {}
+          try {
+            patch = acceptedSettings(body)
+          } catch (error) {
+            replyError(res, 400, String(error?.message ?? error), 'settings')
+            return
+          }
+          if (Object.keys(patch).length > 0) await writeSettings(patch)
+          replyJson(res, { ok: true, ...(await settingsView()) })
+          return
+        }
+        replyJson(res, { ok: true, ...(await settingsView()) })
+      }),
+    }))
+
+    disposers.push(webServer.register({
+      kind: 'exact',
+      path: `${ROUTE_BASE}/human`,
+      handler: route(async (req, res) => {
+        if (req.method === 'POST') {
+          const body = await readJson(req)
+          replyJson(res, hub.ingest({ ...body, type: 'human' }))
+          return
+        }
+        const limit = Math.min(Math.max(Number(new URL(req.url ?? '/', 'http://localhost').searchParams.get('limit') ?? 100), 1), 500)
+        replyJson(res, { ok: true, events: hub.humanLog.slice(-limit) })
+      }),
+    }))
+
     injected.effect(() => () => {
       hub.detach()
       for (const off of disposers) {
@@ -448,7 +645,20 @@ export function apply(ctx) {
         ...(required.length === 0 ? {} : { required }),
       },
       output: json(),
-      execute: (args, exec) => sessionContext.run({ session: sessionOf(exec) }, () => execute(args)),
+      execute: (args, exec) => sessionContext.run({ session: sessionOf(exec) }, async () => {
+        try {
+          return await execute(args)
+        } catch (error) {
+          if (error instanceof TabConflict) {
+            return { ok: false, code: error.code, error: error.message, ...error.details }
+          }
+          if (error instanceof BridgeError) {
+            const details = error.details && typeof error.details === 'object' ? error.details : {}
+            return { ok: false, code: error.code, error: error.message, ...details }
+          }
+          throw error
+        }
+      }),
       presentCall: args => present(title, args),
     })
   }
@@ -512,13 +722,31 @@ export function apply(ctx) {
 
   /** Route a command to the external channel when the tab id says so. */
   const isExternal = tabId => typeof tabId === 'string' && tabId.startsWith('ext:')
-  const run = (op, args = {}, options) => {
+  const run = async (op, args = {}, options) => {
     const tabId = args !== null && typeof args === 'object' ? args.tabId : undefined
-    if (isExternal(tabId)) return external.command(op, args, tabId)
+    if (isExternal(tabId)) {
+      const config = await governanceSettings()
+      const session = currentSession()
+      /* External tabs live in another process; adopt them into the same registry
+         so one Session cannot navigate a page another one is reading. */
+      const record = hub.registry.adopt({ id: tabId, channel: 'external', url: args?.url ?? '', title: '', session })
+      const write = options?.write ?? op !== 'screenshot'
+      if (write === true) {
+        hub.registry.acquire({
+          tabId: record.id,
+          sessionId: session,
+          purpose: typeof args?.purpose === 'string' ? args.purpose : null,
+          write: true,
+          transferAfterMs: config.transferAfterMs,
+        })
+      }
+      return external.command(op, args, tabId)
+    }
     /* An explicit tabId in the arguments picks the pane, the same way it names
        the tab in the tool contract. */
     const merged = { ...(options ?? {}) }
     if (merged.tabId === undefined && typeof tabId === 'string' && tabId !== '') merged.tabId = tabId
+    if (merged.transferAfterMs === undefined) merged.transferAfterMs = (await governanceSettings()).transferAfterMs
     return hub.command(op, args, merged)
   }
 
@@ -535,19 +763,99 @@ export function apply(ctx) {
       tabId: tabArg,
       url: { type: 'string', description: 'For action=open: address to open in a new tab.' },
       background: { type: 'boolean', description: 'For action=open: open without stealing focus.' },
+      mine: { type: 'boolean', description: 'For action=list: only tabs this Session owns (or opened).' },
+      match: { type: 'string', description: 'For action=list: keep tabs whose address or title contains this text.' },
+      state: { type: 'string', enum: ['free', 'agent', 'human', 'closing'], description: 'For action=list: only tabs in this state.' },
     },
     async (a) => {
       const action = a.action ?? 'list'
+      const config = await governanceSettings()
+      hub.registry.releaseIdleHumans(config.humanIdleMs)
       if (action === 'list') {
+        const session = currentSession()
         const externalTabs = external.running === true ? (await external.command('tabs', {}).catch(() => ({ tabs: [] }))).tabs : []
-        return { tabs: [...hub.tabs, ...externalTabs], activeTabId: hub.activeTabId, external: external.summary() }
+        for (const tab of externalTabs) {
+          hub.registry.adopt({ id: `ext:${tab.id}`, channel: 'external', url: tab.url ?? '', title: tab.title ?? '', session: '' })
+        }
+        let tabs = hub.registry.list()
+        if (a.mine === true) tabs = tabs.filter(tab => tab.ownerSessionId === session || (tab.ownerSessionId === null && tab.session === session))
+        if (typeof a.state === 'string' && a.state !== '') tabs = tabs.filter(tab => tab.state === a.state)
+        if (typeof a.match === 'string' && a.match !== '') {
+          const needle = a.match.toLowerCase()
+          tabs = tabs.filter(tab => `${tab.url} ${tab.title}`.toLowerCase().includes(needle))
+        }
+        return {
+          tabs: tabs.map(tab => hub.registry.describe(tab, session)),
+          activeTabId: hub.activeTabId,
+          external: external.summary(),
+        }
       }
       if (isExternal(a.tabId)) return external.command(action === 'activate' ? 'tabs' : action, { tabId: a.tabId, url: a.url })
-      const value = await hub.command('tabs', { action, tabId: a.tabId ?? null, url: a.url ?? null, background: a.background === true })
+      const value = await hub.command('tabs', { action, tabId: a.tabId ?? null, url: a.url ?? null, background: a.background === true }, { write: action !== 'list' })
       return value
     },
     'Shared browser tabs',
     [])
+
+  tool('bb_tab',
+    'Claim, release or inspect ownership of one tab. Tabs are claimed automatically on the first write, so this is only needed to reserve a page for a long task or to hand one back early.',
+    {
+      action: { type: 'string', enum: ['claim', 'release', 'history'], description: 'claim reserves a tab for this Session; release gives it back; history lists recently closed tabs.' },
+      tabId: tabArg,
+      purpose: { type: 'string', description: 'For action=claim: short note shown to other Sessions, e.g. "toolbox:787".' },
+    },
+    async (a) => {
+      const session = currentSession()
+      if (a.action === 'history') return { closed: hub.registry.recentlyClosed }
+      if (a.action === 'release') {
+        const tabId = typeof a.tabId === 'string' ? a.tabId : (hub.registry.resolve(session, null)?.id ?? '')
+        const outcome = hub.registry.release(tabId, session)
+        if (outcome.released !== true) {
+          return { ok: false, code: 'TAB_BUSY', error: `页签 ${tabId || '?'} 不由当前会话持有。`, owner: outcome.owner, suggest: ['bb_tab claim', 'bb_tabs mine'] }
+        }
+        return { ok: true, released: true, tabId }
+      }
+      const config = await governanceSettings()
+      const tabId = typeof a.tabId === 'string' && a.tabId !== ''
+        ? a.tabId
+        : (hub.registry.resolve(session, null)?.id ?? '')
+      if (tabId === '') {
+        throw new TabConflict('TAB_GONE', '当前会话没有可认领的页签，先用 bb_open 打开地址。', { suggest: ['bb_open'] })
+      }
+      const admitted = hub.registry.acquire({
+        tabId,
+        sessionId: session,
+        purpose: typeof a.purpose === 'string' ? a.purpose : null,
+        write: true,
+        transferAfterMs: config.transferAfterMs,
+      })
+      if (admitted.record === null) {
+        throw new TabConflict('TAB_GONE', `页签 ${tabId} 不存在或已被关闭。`, { tabId, suggest: ['bb_tabs', 'bb_open'] })
+      }
+      return { ok: true, tab: hub.registry.describe(admitted.record, session), notice: admitted.notice }
+    },
+    'Tab ownership')
+
+  tool('bb_human',
+    'Read what the user did in a shared browser tab (clicks, typing shapes, scrolling, resizes). The agent actions are filtered out by the page recorder, so this is the human half of the same page. Read-only; nothing is uploaded.',
+    {
+      tabId: { type: 'string', description: 'Only this tab (default: every tab of this Session).' },
+      since: { type: 'number', description: 'Only events at or after this epoch millisecond.' },
+      limit: { type: 'number', description: 'Default 50, max 200.' },
+      session: { type: 'string', description: 'Session id (default: the calling Session). Use "*" for every Session this host has seen.' },
+    },
+    async (a) => {
+      const session = typeof a.session === 'string' ? a.session : currentSession()
+      const since = Number.isFinite(Number(a.since)) ? Number(a.since) : 0
+      const limit = Math.min(200, Math.max(1, Number(a.limit) || 50))
+      const entries = hub.humanLog
+        .filter(entry => (session === '*' || entry.session === session))
+        .filter(entry => (typeof a.tabId !== 'string' || a.tabId === '' ? true : entry.tabId === a.tabId))
+        .filter(entry => Number(entry.ts ?? 0) >= since)
+        .slice(-limit)
+      return { ok: true, session, tabId: a.tabId ?? '', total: entries.length, entries }
+    },
+    'Human actions')
 
   tool('bb_open',
     'Open an address in the shared browser and wait until it is usable. If no Browser tab exists yet, this opens one. Returns the tab id, final URL and title. Cloudflare-class challenges are handed to the external browser automatically; never try to solve the verification, ask the user to finish it in the real window.',
@@ -556,20 +864,64 @@ export function apply(ctx) {
       newTab: { type: 'boolean', description: 'Open in a new tab instead of the active one.' },
       channel: { type: 'string', enum: ['builtin', 'external'], description: 'Which browser drives the page. builtin is the in-app webview; external is the user own Edge/Chrome over CDP, with real fingerprints, persistent logins and working DevTools.' },
       waitMs: { type: 'number', description: 'How long to wait for load. Default 15000.' },
+      policy: { type: 'string', enum: ['auto', 'reuse', 'new'], description: 'auto (default) reuses a tab already showing this address, otherwise opens one; reuse never opens a second tab; new always opens one.' },
+      purpose: { type: 'string', description: 'Short note kept with the tab ownership, e.g. "toolbox:787".' },
     },
     async (a) => {
       const target = String(a.url ?? '')
       const waitMs = a.waitMs ?? 15000
       const settings = await readSettings()
       const channel = a.channel ?? (settings.channel === 'external' ? 'external' : 'builtin')
+      const gov = await governanceSettings()
+      const session = currentSession()
+      const policy = a.policy ?? 'auto'
+      const purpose = typeof a.purpose === 'string' ? a.purpose : null
+      const key = canonicalUrl(target)
+      /* One address, one tab. This is what stops the same Session from opening
+         three copies of the same Toolbox card. */
+      const reusable = policy === 'new' ? null : hub.registry.findReusable({ url: target, sessionId: session })
+      if (reusable !== null && reusable.record.channel === 'builtin') {
+        hub.registry.acquire({
+          tabId: reusable.record.id,
+          sessionId: session,
+          purpose,
+          write: true,
+          transferAfterMs: gov.transferAfterMs,
+        })
+        if (canonicalUrl(reusable.record.url) !== key) {
+          await hub.command('open', { url: target, newTab: false, waitMs }, { tabId: reusable.record.id, timeoutMs: waitMs + 10000 }).catch(() => null)
+        }
+        return { tabId: reusable.record.id, url: target, title: reusable.record.title, reused: true, reason: reusable.reason, purpose }
+      }
+      let recycled = null
+      if (policy === 'reuse' && reusable === null) {
+        throw new TabConflict('TAB_BUSY', `没有可复用的页签显示 ${target}，policy=reuse 下不会新开。`, {
+          suggest: ['policy:auto', 'policy:new'],
+        })
+      }
+      if (channel !== 'external') {
+        const owned = hub.registry.countOwned(session)
+        if (owned >= gov.maxPerSession) {
+          const victim = hub.registry.pickVictim(session)
+          if (victim !== null) {
+            await hub.command('tabs', { action: 'close', tabId: victim.id }, { tabId: victim.id, write: true }).catch(() => {})
+            recycled = { tabId: victim.id, url: victim.url, title: victim.title }
+          }
+        }
+      }
       if (channel === 'external') {
         const state = await external.ensure({ url: target })
         const tabs = await external.listTabs()
-        const tab = pickTab(tabs, target)
+        const hit = policy === 'new' ? undefined : tabs.find(entry => canonicalUrl(entry.url) === key)
+        const tab = hit ?? pickTab(tabs, target)
         const tabId = tab === undefined ? 'ext:unknown' : `ext:${tab.id}`
+        if (tab !== undefined) {
+          hub.registry.adopt({ id: tabId, channel: 'external', url: tab.url ?? target, title: tab.title ?? '', session })
+          hub.registry.acquire({ tabId, sessionId: session, purpose, write: true, transferAfterMs: gov.transferAfterMs })
+        }
         /* Mirror the tab into the sidebar so the user can watch the same page. */
         hub.command('ensure', { url: target, external: tabId }, { timeoutMs: 8000 }).catch(() => {})
-        return { channel: 'external', tabId, url: tab?.url ?? target, title: tab?.title ?? '', browser: state.browser?.name ?? null, profileDir: state.profileDir }
+        return { channel: 'external', tabId, url: tab?.url ?? target, title: tab?.title ?? '', reused: hit !== undefined, browser: state.browser?.name ?? null, profileDir: state.profileDir }
       }
       /* Ask the page to open a pane first: the user should not have to open the
          browser before an Agent can use it. */
@@ -586,7 +938,8 @@ export function apply(ctx) {
               await hub.command('tabs', { action: 'close', tabId: tab.id }).catch(() => {})
               return await handOff(target)
             }
-            return { tabId: tab.id, url: tab.url || target, title: tab.title ?? '', opened: true }
+            hub.registry.acquire({ tabId: tab.id, sessionId: session, purpose, write: true, transferAfterMs: gov.transferAfterMs })
+            return { tabId: tab.id, url: tab.url || target, title: tab.title ?? '', opened: true, recycled }
           }
         }
         return { opened: true, url: target, pending: true }
@@ -763,6 +1116,7 @@ export function apply(ctx) {
       y: { type: 'number', description: 'Viewport Y for a coordinate click.' },
       button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Default left.' },
       clickCount: { type: 'number', description: 'Default 1; 2 double-clicks.' },
+      layoutEpoch: { type: 'number', description: 'layoutEpoch from the bb_snapshot the coordinates came from. When present and the layout changed since, the click is refused instead of landing on the wrong element.' },
       tabId: tabArg,
     },
     async (a) => {
