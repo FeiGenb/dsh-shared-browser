@@ -35,7 +35,7 @@ $DSH_HOME/sessions/<workspace-key>/<sessionId>/session.v4.jsonl.zstd
 | --- | --- |
 | 会话 | session id（可跨会话查看，只读） |
 | 时间 | 毫秒时间戳，按天分桶 |
-| 工具 | `bb_open` … `bb_zoom` 共 29 个（含 `bb_log` 自身） |
+| 工具 | `bb_status` … `bb_open_devtools_native` 共 31 个（含 `bb_log` 自身） |
 | 类别 kind | `nav`（open/navigate/tabs/find/zoom/emulate/devtools）、`read`（status/snapshot/text/eval/console/network/comments/history/permissions/storage/log/wait）、`input`（click/type/press/comment/add_to_chat）、`capture`（screenshot/region_screenshot）、`external`（external）、`admin`（settings） |
 | 通道 channel | `builtin`（内置 webview 页签）/ `external`（`ext:<id>` CDP） |
 | 页签 | `tab<N>` 或 `ext:<id>` |

@@ -5,7 +5,7 @@
 A browser for **DeepSeek Harness desktop**: it upgrades the sidebar browser tab into a real integrated browser
 (address bar, zoom, find-in-page, device emulation, history/bookmarks, site permissions, storage clearing and a
 built-in DevTools panel) and adds **screenshots, region screenshots, element comments and console logs that go
-straight into the chat draft**, plus 30 `bb_*` tools that let the agent drive **the same page the user is looking at**. When a Cloudflare-style verification wall appears, the tools tell the agent to stop and hand the page back to you.
+straight into the chat draft**, plus 31 `bb_*` tools that let the agent drive **the same page the user is looking at**. When a Cloudflare-style verification wall appears, the tools tell the agent to stop and hand the page back to you.
 
 One page, one session: the user can log in, solve a captcha or click around while the agent works, and the agent
 sees exactly that state.
@@ -107,6 +107,13 @@ With `autoLaunch` on, the plugin closes the in-app tab and reopens the same addr
 
 Every default is editable on the plugin detail page under "Tab governance", with a reset button. A tab is released when its Session ends (`agent/disposed` / `session/disposed`).
 
+### Bundled usage skill (0.11.0)
+
+`skills/dsh-shared-browser-usage/SKILL.md` installs with the package: when the host has a skill registry, the
+plugin registers it at startup with `ctx.skills.register()` (`bb_status` reports it in `skill`), so
+`dsh-shared-browser-usage` shows up in every agent's catalog without copying files into `~/.dsh/skills/`.
+Hosts without the registry skip this block. The same file can also be copied into `~/.dsh/skills/` manually.
+
 Tools and UI share one channel: the host sends commands over SSE, the tab executes them and reports back.
 When no tab is open the tools say so explicitly. Once a comment is submitted, `bb_comments` returns its
 selector, `ref`, text, rect and note — the agent can read what the user pointed at. Each record carries an
@@ -125,7 +132,7 @@ This describes the code in 0.6.12. Every mechanism goes through DSH's public sur
 
 | Layer | Where | Responsibility |
 | --- | --- | --- |
-| Host plugin | DSH main process (`index.js`) | registers the 30 `bb_*` tools, HTTP routes, attachment storage, the external channel, command queueing and timeouts |
+| Host plugin | DSH main process (`index.js`) | registers the 31 `bb_*` tools, HTTP routes, attachment storage, the external channel, command queueing and timeouts |
 | Client plugin | renderer (`lib/client.cjs`) | takes over the sidebar Browser tab, creates the `<webview>`, injects into the page, captures, comments, draws DevTools |
 | Page guest | the real page inside the webview | a tiny injected agent: DOM queries, input events, log forwarding |
 

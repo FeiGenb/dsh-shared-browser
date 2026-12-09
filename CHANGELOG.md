@@ -1,5 +1,30 @@
 # 更新日志 / Changelog
 
+## 0.11.0
+
+插件第一次自带「怎么用」的技能，并把工具数量的口径从 30 更正为 31。
+
+### 问题
+
+- 仓库只有开发指南和上架指南两份技能，都不随包进入 Agent 的技能目录；用户装完插件，
+  Agent 只能从工具描述里猜 `bb_*` 的用法，页签治理、人机协同这些规则要靠读源码。
+- README、英文 README、开发技能、操作日志文档都把工具数写成 30。0.10 加入 `bb_tab` 与
+  `bb_human` 后实际注册 31 个，数字没跟着改。
+
+### 改动
+
+- 新增 `skills/dsh-shared-browser-usage/SKILL.md`：一句话路由、31 个工具的分组地图、常用路径、
+  页签治理与人机协同规则、反模式。`apply()` 在宿主有技能注册表时用 `ctx.inject(['skills'], …)`
+  读取同一份文件并 `ctx.skills.register()`，`bb_status` 与 `/state` 的 `skill` 字段报告注册结果；
+  没有注册表的宿主跳过，文件仍可手动拷进 `~/.dsh/skills/`。
+- 工具数 30 → 31：`README.md`、`README_en.md`、`skills/dsh-shared-browser-dev/SKILL.md`、
+  `docs/operation-log.md`（顺带把区间写成首尾工具名）。
+
+### 影响
+
+- 升级后需要重启 DSH 才能让新技能进入 Agent 目录；不重启时工具照常工作，只是没有该技能。
+- 纯增量：不改变任何 `bb_*` 工具的行为、HTTP 路由或页签治理默认值。
+
 ## 0.10.1
 
 修正随包分发的开发指南里仍写着 0.9 时代的事实，避免 Agent 读到旧数字。

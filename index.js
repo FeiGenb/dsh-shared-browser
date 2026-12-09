@@ -22,11 +22,13 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { Hub, BridgeError, ROUTE_BASE, authorize, readJson, replyError, replyJson } from './lib/bridge.mjs'
 import { TabConflict, canonicalUrl } from './lib/tab-registry.mjs'
 import { ExternalBrowser, detectBrowsers, profileRoot } from './lib/external.mjs'
@@ -37,6 +39,34 @@ export const inject = ['tools']
 
 const VERSION = createRequire(import.meta.url)('./package.json').version
 const ATTACHMENT_PREFIX = `${ROUTE_BASE}/attachment?path=`
+
+/** Name of the usage skill once the Host registry accepted it. */
+let usageSkill = ''
+
+/**
+ * Read the bundled usage skill and split its front matter off the body.
+ * The same file can be copied into `~/.dsh/skills/` for hosts without a
+ * skill registry; here it is registered in memory instead.
+ * @returns {{ name: string, description: string, whenToUse?: string, content: string } | null}
+ */
+function readUsageSkill() {
+  try {
+    const file = fileURLToPath(new URL('./skills/dsh-shared-browser-usage/SKILL.md', import.meta.url))
+    const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(raw)
+    if (match === null) return null
+    const meta = {}
+    for (const line of match[1].split(/\r?\n/)) {
+      const pair = /^([A-Za-z]+):\s*(.+)$/.exec(line)
+      if (pair !== null) meta[pair[1]] = pair[2].trim()
+    }
+    const content = raw.slice(match[0].length).trim()
+    if (typeof meta.name !== 'string' || typeof meta.description !== 'string' || content === '') return null
+    return { name: meta.name, description: meta.description, whenToUse: meta.whenToUse, content }
+  } catch {
+    return null
+  }
+}
 
 /** Per-call agent session, carried across the async tool invocation. */
 const sessionContext = new AsyncLocalStorage()
@@ -322,6 +352,19 @@ export function apply(ctx) {
   for (const event of ['agent/disposed', 'session/disposed']) {
     try { ctx.on(event, releaseDisposed) } catch { /* older Host without the event */ }
   }
+  /* The usage skill ships inside the bundle: registering it in the Host skill
+     registry puts it into every agent's catalog without copying files into
+     ~/.dsh/skills/. Hosts without the registry simply skip this block. */
+  ctx.inject(['skills'], (injected) => {
+    const definition = readUsageSkill()
+    if (definition === null) return
+    try {
+      const dispose = injected.skills.register(definition)
+      usageSkill = definition.name
+      injected.on('dispose', dispose)
+    } catch { /* a rejected definition must not take the browser down */ }
+  })
+
   /* Real Chromium channel: the user's own Edge/Chrome over CDP, used when the
      built-in webview cannot do the job (Cloudflare-class challenges, logins
      that must survive restarts, downloads, DevTools). */
@@ -360,7 +403,7 @@ export function apply(ctx) {
       kind: 'exact',
       path: `${ROUTE_BASE}/state`,
       handler: route(async (_req, res) => {
-        replyJson(res, { ok: true, version: VERSION, ...hub.status() })
+        replyJson(res, { ok: true, version: VERSION, skill: usageSkill || undefined, ...hub.status() })
       }),
     }))
 
@@ -753,7 +796,7 @@ export function apply(ctx) {
   tool('bb_status',
     'Read the shared-browser state: whether a Browser tab is attached, every open tab, and how much console/network/comment data is held. Read-only; start here when something looks disconnected.',
     {},
-    async () => ({ version: VERSION, session: currentSession(), ...hub.status(), attachmentsDir: attachmentsRoot(), wallPolicy: WALL_POLICY }),
+    async () => ({ version: VERSION, session: currentSession(), skill: usageSkill || undefined, ...hub.status(), attachmentsDir: attachmentsRoot(), wallPolicy: WALL_POLICY }),
     'Shared browser status')
 
   tool('bb_tabs',

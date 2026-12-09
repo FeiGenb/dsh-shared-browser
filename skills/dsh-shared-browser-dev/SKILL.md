@@ -12,19 +12,20 @@ DSH 桌面版右侧栏里的浏览器页签（`kind: 'browser'`, `priority: 'ext
 
 两条边界，改代码前先记住：
 
-- **host 侧**（Node，跑在 DSH 主进程）：`index.js` + `lib/*.mjs`。注册工具、注册 HTTP 路由、管理页签与外部浏览器。
+- **host 侧**（Node，跑在 DSH 主进程）：`index.js` + `lib/*.mjs`。注册工具、注册 HTTP 路由、管理页签与外部浏览器；有技能注册表时顺带把 `skills/dsh-shared-browser-usage/` 注册成运行时技能。
 - **客户端侧**（渲染进程）：`lib/client.cjs`。React 组件、右侧栏页签 UI、菜单、日志面板；通过 HTTP 长轮询与 host 通信。
 
 ## 2. 文件地图
 
 | 文件 | 职责 |
 |---|---|
-| `index.js` | `apply(ctx)` 入口：30 个 `bb_*` 工具、`/dsh-shared-browser/*` 路由、附件、设置、操作日志与人机事件接口 |
+| `index.js` | `apply(ctx)` 入口：31 个 `bb_*` 工具、`/dsh-shared-browser/*` 路由、附件、设置、操作日志与人机事件接口 |
 | `lib/bridge.mjs` | `Hub`（命令队列与长轮询）、`authorize()`/`fence()`、`replyJson/replyError`、`ROUTE_BASE = '/dsh-shared-browser'` |
 | `lib/external.mjs` | 外部 Edge/Chrome 通道：启动/复用、CDP 靶标、`ext:` 目标解析 |
 | `lib/session-log.mjs` | 操作日志投影：多帧 zstd 解码、事件配对、统计、JSONL/CSV/Markdown |
 | `lib/tab-registry.mjs` | 页签治理：地址规范化、归属/冲突/闲置转移、LRU 回收、最近关闭 |
 | `lib/client.cjs` | 客户端：`Bridge` 类、页签三件套（地址栏/工具栏/内容区）、菜单与各面板、`LogPanel`、i18n 字典 |
+| `skills/dsh-shared-browser-usage/SKILL.md` | 随包分发的**使用**技能：`apply()` 里 `ctx.inject(['skills'], …)` 读 frontmatter 后 `ctx.skills.register()`；同一份文件也能手动拷进 `~/.dsh/skills/` |
 | `cordis.patch.yml` | bundle 补丁清单，`dsh.bundle.patch` 指向它 |
 | `scripts/check.mjs` | 本地自查：语法、版本三处一致、`files[]` 存在、manifest |
 | `scripts/log-test.mjs` | 操作日志自测：拿真实会话日志跑解码/统计/导出 |
