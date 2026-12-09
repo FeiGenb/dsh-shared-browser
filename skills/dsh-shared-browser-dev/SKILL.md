@@ -19,14 +19,16 @@ DSH 桌面版右侧栏里的浏览器页签（`kind: 'browser'`, `priority: 'ext
 
 | 文件 | 职责 |
 |---|---|
-| `index.js` | `apply(ctx)` 入口：29 个 `bb_*` 工具、`/dsh-shared-browser/*` 路由、附件、设置、操作日志接口 |
+| `index.js` | `apply(ctx)` 入口：30 个 `bb_*` 工具、`/dsh-shared-browser/*` 路由、附件、设置、操作日志与人机事件接口 |
 | `lib/bridge.mjs` | `Hub`（命令队列与长轮询）、`authorize()`/`fence()`、`replyJson/replyError`、`ROUTE_BASE = '/dsh-shared-browser'` |
 | `lib/external.mjs` | 外部 Edge/Chrome 通道：启动/复用、CDP 靶标、`ext:` 目标解析 |
 | `lib/session-log.mjs` | 操作日志投影：多帧 zstd 解码、事件配对、统计、JSONL/CSV/Markdown |
+| `lib/tab-registry.mjs` | 页签治理：地址规范化、归属/冲突/闲置转移、LRU 回收、最近关闭 |
 | `lib/client.cjs` | 客户端：`Bridge` 类、页签三件套（地址栏/工具栏/内容区）、菜单与各面板、`LogPanel`、i18n 字典 |
 | `cordis.patch.yml` | bundle 补丁清单，`dsh.bundle.patch` 指向它 |
 | `scripts/check.mjs` | 本地自查：语法、版本三处一致、`files[]` 存在、manifest |
 | `scripts/log-test.mjs` | 操作日志自测：拿真实会话日志跑解码/统计/导出 |
+| `scripts/tab-test.mjs` | 页签治理自测：16 个用例覆盖归属、冲突、转移、配额与 epoch |
 | `scripts/publish-guard.mjs` | 拦住本地 `npm publish`，发布只走 CI |
 
 ## 3. 协议（host ↔ 客户端）
@@ -40,12 +42,28 @@ DSH 桌面版右侧栏里的浏览器页签（`kind: 'browser'`, `priority: 'ext
 - 页签寻址：显式 `tabId` 优先；否则按调用方会话找该会话自己的页签；`bb_tabs list` 允许跨会话只读，`activate/close/open` 只作用于本会话。会话 ID 由 `AsyncLocalStorage` 在工具执行时注入（`exec.agent.id`）。
 - 客户端注册页签处理器：`bridge.setHandler(tabId, handler)` / `clearHandler(tabId, handler)`（`Map`，不是单槽），`handler.session()` 暴露当前页签所属会话。
 
+### 页签治理（0.10.0 起）
+
+- 归属在 `TabRegistry`：写操作第一次自动认领；读操作只刷新 `lastUsedAt`。冲突抛 `TabConflict`，
+  `code` 为 `TAB_BUSY`（别人持有）、`TAB_HUMAN`（用户正在操作）、`TAB_GONE`（页签没了），并带
+  `owner` 与 `suggest`；工具层把它转成 `{ ok:false, error, ... }`，不要吞成“执行失败”。
+- 复用：`bb_open` 先按 `canonicalUrl`（保留 hash）找页签，`policy: auto|reuse|new`；超
+  `tabMaxPerSession` 时关最久未用的页签；会话销毁（`agent/disposed`）释放它持有的页签。
+- 人机协同：客户端 `window.__dsbHuman` 只记形状（点击坐标、输入长度、按键、滚动、尺寸），Agent 输入
+  发送前 `markAgent()` 打标、记录器剔除；用户事件经 `/report {type:'human'}` 进 `hub.humanLog`，宿主
+  `agent.inject()` 一条摘要，`bb_human` 回读。
+- 布局纪元：`ResizeObserver` 变化递增 `layoutEpoch`；`bb_snapshot` 返回，`bb_click` 可回传，不一致
+  或快照后 resize 过就拒绝。
+- 新路由：`GET/POST /settings`（`reset:true` 删键回默认，越界 400）、`GET/POST /human`。
+
 ## 4. 加一个工具
 
 1. `index.js` 里用 `tool(name, description, properties, execute, cardTitle)` 注册；`execute` 里调 `run(op, args, opts)`，`opts.tabId` 会透传（也接受 `args.tabId`）。
 2. 客户端在 `handlers` 表里加同名 op，返回可 JSON 化的结果；需要新 UI 时加菜单项与面板。
 3. 会话/授权不需要你额外处理：`tool()` 已经把 `execute` 包进会话上下文，`run()` 会带上 session。
-4. 工具数量变了要同步：README 两个语言版本的工具表、`meta.description`（`locale/*.json`）、市场条目描述。
+4. 工具数量变了要同步：README 两个语言版本的工具表、`meta.description`（`locale/*.json`）、
+   `skills/*/SKILL.md` 里写的数字、市场条目描述（`data/plugins/FeiGenb__dsh-shared-browser.yml`）。
+5. 涉及新状态（归属、epoch、设置项）时，先改 `docs/tab-governance.md` 再改代码，避免文档落后一个版本。
 
 ## 5. 操作日志
 
@@ -53,7 +71,7 @@ DSH 桌面版右侧栏里的浏览器页签（`kind: 'browser'`, `priority: 'ext
 - 解码别用整段 `zstdDecompressSync`：它只解第一帧。`lib/session-log.mjs` 按帧魔数 `28 B5 2F FD` 逐帧试解。
 - 事件：`tool/call` 有 `callId`、`arguments`（JSON 字符串）；`tool/result` 的 `data.message.toolCallId` 与之配对，`isError` 判失败。
 - 契约：`decodeFrames` / `parseEvents` / `collectOperations` / `analyzeOperations` / `filterRecords` / `toJsonl` / `toCsv` / `toMarkdown` / `listSessions` / `getDecoded` / `clearCache`。
-- 接口：`/log/sessions`、`/log`、`/log/export`（只读导出，`Content-Disposition`）、`/log/cache`、`/log/settings`；界面上限 300 条，导出上限 2000 条。
+- 接口：`/log/sessions`、`/log`、`/log/export`（只读导出，`Content-Disposition`）、`/log/cache`；界面上限 300 条，导出上限 2000 条。日志参数在 `/settings`（`logRetentionDays` / `logMaxBytes` / `logMaxEntries` / `logSessionsRoot`）。
 - 改这块后跑 `node scripts/log-test.mjs`，它会挑 bb_ 操作最多的真实会话并断言格式。
 
 ## 6. 本地开发与 e2e
